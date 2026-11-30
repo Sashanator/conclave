@@ -100,14 +100,14 @@ pub async fn retrieve(pool: &SqlitePool, plan: &SearchPlan, scope: Option<&[Stri
     let filters = Filters { from, to, types: plan.types.clone(), person, speakers };
     let mut col = Collector::default();
     let mut lines: HashMap<String, Lines> = HashMap::new();
+    // The user chose these meetings, so their summaries always go in, whatever the keywords or the plan's filters
+    if scope.is_some() {
+        scope_summaries(&meetings, &mut col);
+    }
     if keywords.is_empty() {
         filter_only(pool, &meetings, &filters, &mut col, &mut lines).await?;
     } else {
         keyword_matches(pool, &keywords, &meetings, &filters, &mut col, &mut lines).await?;
-        // Inflected or follow-up wording may not occur literally; a scope still shows its summaries
-        if scope.is_some() && col.scored.is_empty() {
-            filter_only(pool, &meetings, &filters, &mut col, &mut lines).await?;
-        }
     }
 
     // Score: distinct keywords found in the text or that led to the excerpt
@@ -176,6 +176,13 @@ async fn keyword_matches(
                     continue;
                 }
                 "summary" => {
+                    // The whole summary is already in: it takes the hit instead of a duplicate section
+                    if col.whole.contains(&m.meeting_id) {
+                        if let Some(&idx) = col.summary_of.get(&m.meeting_id) {
+                            col.scored[idx].hits.insert(needle.clone());
+                        }
+                        continue;
+                    }
                     if !filters.person_in_meeting(&m.meeting_id, meta) {
                         continue;
                     }
@@ -212,6 +219,16 @@ async fn keyword_matches(
         }
     }
     Ok(())
+}
+
+/// The whole summary of every scoped meeting; a single meeting may use the whole budget.
+fn scope_summaries(meetings: &HashMap<String, Meta>, col: &mut Collector) {
+    let share = if meetings.len() == 1 { ASK_MAX_EXCERPT_CHARS } else { SUMMARY_SHARE_CHARS };
+    for (meeting_id, meta) in meetings {
+        let Some(md) = meta.summary.as_deref() else { continue };
+        col.add(excerpt_of(meeting_id, meta, "summary", cut_chars(md, share)), meta.when, &[]);
+        col.whole.insert(meeting_id.clone());
+    }
 }
 
 /// No keywords: the summaries of the meetings that pass the filters, and the lines of a named person.
@@ -267,6 +284,8 @@ struct Collector {
     seen: HashMap<(String, String, String), usize>,
     /// The first summary excerpt of each meeting, which title hits merge into
     summary_of: HashMap<String, usize>,
+    /// Meetings whose whole summary is in the results
+    whole: HashSet<String>,
 }
 
 impl Collector {
@@ -642,8 +661,8 @@ mod tests {
         assert_eq!(retrieve(&pool, &plan(&["бюджет"]), None).await.unwrap().len(), 2);
         let scope = vec![id_a.clone()];
         let hits = retrieve(&pool, &plan(&["бюджет"]), Some(scope.as_slice())).await.unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].meeting_id, id_a);
+        let got: Vec<_> = hits.iter().map(|h| (h.meeting_id.as_str(), h.source.as_str())).collect();
+        assert_eq!(got, [(id_a.as_str(), "transcript"), (id_a.as_str(), "summary")]);
         // A scoped plan without keywords or filters lists only the scoped meeting's summary
         let hits = retrieve(&pool, &SearchPlan::default(), Some(scope.as_slice())).await.unwrap();
         assert!(!hits.is_empty());
@@ -674,6 +693,25 @@ mod tests {
         assert!(retrieve(&pool, &plan(&["домашнее"]), None).await.unwrap().is_empty());
         // An empty scope has nothing to show
         assert!(retrieve(&pool, &plan(&["домашнее"]), Some(&[])).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn scope_keeps_whole_summary_despite_hits_and_filters() {
+        let pool = test_pool().await;
+        let id = meeting(&pool, "1-1", "2026-10-05", vec![seg("Про бюджет мельком", 0.0, None)]).await;
+        summary(&pool, &id, "one_on_one", "1-1", "# Итоги\nКаравайкин не принял ожидания.\n# Бюджет\nБюджет согласован.").await;
+        let scope = vec![id.clone()];
+        // A transcript hit used to hide the summary; a wrong date or person guess used to drop the meeting
+        let mut p = plan(&["бюджет"]);
+        p.from = Some("2027-01-01".into());
+        p.person = Some("Никто".into());
+        let hits = retrieve(&pool, &p, Some(scope.as_slice())).await.unwrap();
+        let summaries: Vec<_> = hits.iter().filter(|h| h.source == "summary").collect();
+        assert_eq!(summaries.len(), 1, "{hits:?}");
+        assert!(summaries[0].text.contains("Каравайкин"));
+        // A keyword found in the summary marks the whole summary instead of adding a section
+        let hits = retrieve(&pool, &plan(&["согласован"]), Some(scope.as_slice())).await.unwrap();
+        assert_eq!(hits.iter().filter(|h| h.source == "summary").count(), 1, "{hits:?}");
     }
 
     #[tokio::test]

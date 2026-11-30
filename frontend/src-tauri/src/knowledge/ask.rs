@@ -131,6 +131,7 @@ pub fn answer_prompts(question: &str, history: &[Turn], excerpts: &[Excerpt]) ->
         "You answer the user's question about their meetings, using only the excerpts in the user message.\n\
          - Answer only from the excerpts. Do not add outside knowledge.\n\
          - After each claim, cite the excerpt it comes from, like [E3]. Cite only ids that appear in the excerpts.\n\
+         - If the message is small talk, such as a greeting, reply briefly and offer to help with the meetings.\n\
          - If the excerpts do not answer the question, say exactly: {NOT_FOUND}\n\
          - Answer in the language of the question.\n\
          - Plain text only: simple dashes for list items, no HTML, no markdown, no links.\n\

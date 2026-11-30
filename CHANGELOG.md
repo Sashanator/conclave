@@ -1,5 +1,8 @@
 # Conclave changelog
 
+## v2.5.8 — 2026-11-30
+- **Ask on a meeting page works again.** Ask often answered "Not found in your meetings." to any question about the meeting you had open. It now always reads that meeting's full summary, so questions about it get real answers. A greeting like "Hello?" now gets a short reply instead of "Not found".
+
 ## v2.5.7 — 2026-11-27
 - **Notion tasks are due today.** Tasks sent to Notion now always get the day you send them as their due date, instead of a date the AI guessed.
 - **Clearer reason when AI can't fill Notion columns.** The notice now says why, for example the model provider's error such as "429 Too Many Requests", instead of only the database name. The full error is in the log.
